@@ -58,11 +58,22 @@ class ChurWasteApi:
     async def async_get_events(self, streets: list[Street]) -> list[WasteEvent]:
         events: list[WasteEvent] = []
         today = date.today()
-        for street in streets:
+        current_streets = await self.async_get_streets()
+        by_name: dict[str, list[Street]] = {}
+        for current in current_streets:
+            by_name.setdefault(current.name.casefold().strip(), []).append(current)
+        for configured in streets:
+            matches = by_name.get(configured.name.casefold().strip(), [])
+            if len(matches) != 1:
+                raise ChurWasteApiError(f"Street cannot be uniquely resolved: {configured.name}")
+            street = matches[0]
             html = await self._request(
                 {"strassenabschnitt[strassenabschnittId]": street.id}
             )
-            events.extend(parse_events(html, [street], today))
+            parsed = parse_events(html, [street], today)
+            if not parsed:
+                raise ChurWasteApiError(f"No collection dates returned for {street.name}")
+            events.extend(parsed)
         return sorted(
             events, key=lambda event: (event.date, event.waste_type, event.street)
         )
