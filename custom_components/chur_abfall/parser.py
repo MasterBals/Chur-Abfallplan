@@ -9,7 +9,7 @@ import logging
 import re
 
 _LOGGER = logging.getLogger(__name__)
-_DATE_PATTERNS = ("%Y-%m-%d", "%Y%m%d", "%d.%m.%Y", "%d.%m.%y", "%d.%m")
+_DATE_PATTERNS = ("%Y-%m-%d", "%Y%m%d", "%d.%m.%Y", "%d.%m.%y", "%d.%m.")
 _WASTE_WORDS = (
     "Papier",
     "Karton",
@@ -102,7 +102,7 @@ def parse_date(value: str, today: date | None = None) -> date | None:
                 parsed = datetime.strptime(candidate, pattern).date()
             except ValueError:
                 continue
-            if pattern == "%d.%m":
+            if pattern == "%d.%m.":
                 parsed = parsed.replace(year=year)
                 if today and parsed < today:
                     parsed = parsed.replace(year=year + 1)
@@ -128,7 +128,7 @@ def parse_streets(html: str) -> list[Street]:
             href = attrs.get("href") or ""
             match = re.search(r"(?:street|strasse|abschnitt|id)[=_/-](\d+)", href, re.I)
             ident = match.group(1) if match else None
-        if ident and text and not parse_date(text) and 2 < len(text) < 100:
+        if node.get("tag") == "option" and ident and str(ident).isdigit() and text and 2 < len(text) < 100:
             key = str(ident).strip()
             streets[key] = Street(id=key, name=text)
     return sorted(streets.values(), key=lambda item: item.name.lower())
@@ -142,48 +142,23 @@ def parse_events(
     parser.feed(html)
     today = today or date.today()
     events: set[WasteEvent] = set()
-    street_by_id = {street.id: street for street in streets}
-    street_by_name = {street.name.lower(): street for street in streets}
     for node in parser.nodes:
-        attrs: dict[str, str | None] = node.get("attrs", {})  # type: ignore[assignment]
-        full_text = re.sub(r"\s+", " ", _node_text(node)).strip()
-        date_text = attrs.get("data-order") or attrs.get("datetime") or full_text
-        event_date = parse_date(date_text, today)
+        if node.get("tag") != "tr":
+            continue
+        cells = [child for child in node.get("children", []) if child.get("tag") == "td"]
+        if len(cells) < 2:
+            continue
+        label = _node_text(cells[0]).strip()
+        waste_type = next((word for word in _WASTE_WORDS if re.search(word, label, re.I)), None)
+        if waste_type == "Grüngut":
+            waste_type = "Kompost"
+        if not waste_type:
+            continue
+        attrs = cells[1].get("attrs", {})
+        event_date = parse_date(attrs.get("data-order") or _node_text(cells[1]), today)
         if not event_date or event_date < today:
             continue
-        waste_type = next(
-            (word for word in _WASTE_WORDS if re.search(word, full_text, re.I)),
-            "Abfall",
-        )
-        street = None
-        attr_street_id = attrs.get("data-street-id") or attrs.get(
-            "data-strassenabschnitt-id"
-        )
-        if attr_street_id in street_by_id:
-            street = street_by_id[attr_street_id]
-        if street is None:
-            street = next(
-                (
-                    candidate
-                    for name, candidate in street_by_name.items()
-                    if name in full_text.lower()
-                ),
-                None,
-            )
-        if street is None and len(streets) == 1:
+        if len(streets) == 1:
             street = streets[0]
-        if street is not None:
             events.add(WasteEvent(event_date, waste_type, street.name, street.id))
-    specific = {
-        (event.date, event.street_id)
-        for event in events
-        if event.waste_type != "Abfall"
-    }
-    filtered = [
-        event
-        for event in events
-        if event.waste_type != "Abfall" or (event.date, event.street_id) not in specific
-    ]
-    return sorted(
-        filtered, key=lambda event: (event.date, event.waste_type, event.street)
-    )
+    return sorted(events, key=lambda event: (event.date, event.waste_type, event.street))
